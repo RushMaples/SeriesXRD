@@ -241,8 +241,8 @@ def test_worker_ml_rank_candidate_free():
             gf = f.create_group("frames")
             gf.create_dataset("pressure", data=np.array([20.0]))
             gf.create_dataset("excluded", data=np.zeros(1, "?"))
-        lib = {"Au": Phase(name="Au", eos={"type": "BM3", "K0": 167, "K0p": 5.0}),
-               "Re": Phase(name="Re")}
+        from seriesxrd.analysis.phases import load_bundled
+        lib = {k: v for k, v in load_bundled().items() if k in ("Au", "Re")}
         saved = (W.load_library, W.pymatgen_available, W.rank_candidates,
                  W.run_identification, W.run_residual)
         cap = {}

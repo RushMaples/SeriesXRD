@@ -75,6 +75,11 @@ def test_analysis_file_provenance():
         td = Path(td)
         red = td / "reduced.h5"
         _write_reduced(red)
+        with h5py.File(red, "r+") as h:
+            h.attrs["robust_quant_halfwidth"] = 0.05
+            h.attrs["robust_estimator"] = "median(band_unsupported_ng)"
+            h.attrs["sigmaclip_thresh"] = 3.0
+            h["frames/robust_estimator"] = [b"median(band_unsupported_ng)"] * 3
         man = run_background_separation(red, td / "a.h5")
         # Manifest header: real version, schema separate.
         assert man["seriesxrd_version"] == VERSION
@@ -98,6 +103,12 @@ def test_analysis_file_provenance():
         assert man2["seriesxrd_version"] == VERSION
         with h5py.File(ana, "r") as h:
             assert h["peaks"].attrs["seriesxrd_version"] == VERSION
+            assert h["peaks"].attrs["source_requested"] == "clean"
+            assert h["peaks"].attrs["run_id"]
+            assert h.attrs["robust_quant_halfwidth"] == 0.05
+            assert h.attrs["robust_estimator"] == "median(band_unsupported_ng)"
+            assert h.attrs["sigmaclip_thresh"] == 3.0
+            assert h["frames/robust_estimator"].asstr()[0] == h.attrs["robust_estimator"]
             sp = h["provenance/steps/peaks"].attrs
             assert sp["seriesxrd_version"] == VERSION
             assert sp["created_at"]

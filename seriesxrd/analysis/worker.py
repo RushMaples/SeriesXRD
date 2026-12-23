@@ -42,7 +42,7 @@ if __package__ in (None, ""):
     from seriesxrd.analysis.peaks import run_peak_fitting, DEFAULT_MAX_REL_MISFIT
     from seriesxrd.analysis.identify import run_identification
     from seriesxrd.analysis.residual import run_residual
-    from seriesxrd.analysis.phases import load_library, pymatgen_available
+    from seriesxrd.analysis.phases import load_library, pymatgen_available, select_references
     from seriesxrd.analysis.frame_metadata import import_csv_to_analysis
     from seriesxrd.analysis.ml_rank import rank_candidates
     from seriesxrd.analysis.unknowns import run_unknowns
@@ -52,7 +52,7 @@ else:
     from .peaks import run_peak_fitting, DEFAULT_MAX_REL_MISFIT
     from .identify import run_identification
     from .residual import run_residual
-    from .phases import load_library, pymatgen_available
+    from .phases import load_library, pymatgen_available, select_references
     from .frame_metadata import import_csv_to_analysis
     from .ml_rank import rank_candidates
     from .unknowns import run_unknowns
@@ -113,6 +113,18 @@ def run_analysis(cfg: dict) -> dict:
     num_workers = _as_int(cfg.get("num_workers"), 1)
 
     manifest: dict = {"steps": []}
+    if run_step3:
+        if not pymatgen_available():
+            raise ValueError('Step 3 needs pymatgen. In the worker environment run '
+                             'python -m pip install "seriesxrd[phases]" or turn off Step 3.')
+        workspace = cfg.get("workspace_root") or Path(out_path or reduced).expanduser().parent
+        identify_all = _as_bool(cfg.get("identify_all_phases", False), False)
+        run_ml_rank = _as_bool(cfg.get("run_ml_rank", False), False)
+        requested = None if identify_all or run_ml_rank else cfg.get("candidate_phases") or []
+        lib = select_references(load_library(workspace), requested, cfg.get("references", []))
+        manifest["reference_sources"] = {
+            name: "bundled" if p.builtin else "workspace" for name, p in lib.items()
+        }
 
     if run_step1:
         if not reduced or not Path(reduced).expanduser().is_file():
@@ -202,45 +214,30 @@ def run_analysis(cfg: dict) -> dict:
     if run_step3:
         if not out_path or not Path(out_path).expanduser().is_file():
             raise FileNotFoundError(f"Analysis HDF5 not found for phase matching: {out_path!r}")
-        workspace = cfg.get("workspace_root") or str(Path(out_path).expanduser().parent)
-        lib = load_library(workspace)
-        identify_all = _as_bool(cfg.get("identify_all_phases", False), False)
-        run_ml_rank = _as_bool(cfg.get("run_ml_rank", False), False)
         phases = None
 
-        # ML candidate ranking (Step 3b proposer): rank the WHOLE library against
-        # each frame, then VERIFY only the top-K with the deterministic matcher
-        # below — "ML proposes, physics verifies". Pure-numpy ranker (no torch);
-        # needs pymatgen to simulate, so it's skipped with a warning when absent.
-        # NOTE: pymatgen_available / rank_candidates are imported at module scope
-        # (the dual bootstrap block up top handles the GUI's direct script-path
-        # launch). Do NOT re-import them here: a function-local import bypasses
-        # test monkeypatching AND, if written relative, crashes in script mode.
+        # Direct script launches must use the imports from the bootstrap above.
         if run_ml_rank:
-            if not pymatgen_available():
-                print_status("ML candidate ranking needs pymatgen — falling back to the "
-                             "candidate selection.", "WARN")
+            pool = list(lib.values())
+            if not pool:
+                raise ValueError("Reference library is empty — add or bundle phases first.")
+            mrank = rank_candidates(
+                out_path, pool,
+                source=str(cfg.get("ml_rank_source", "auto") or "auto").strip() or "auto",
+                top_k=_as_int(cfg.get("ml_rank_top_k"), 5),
+                # 'cosine' (default) or 'torch:<model.pt>' — a trained
+                # seriesxrd-ml-train export (see docs/ml-training.md).
+                scorer=(str(cfg.get("ml_scorer", "") or "").strip() or None))
+            manifest["ml_rank"] = mrank
+            manifest["steps"].append("ml_rank")
+            phases = [lib[n] for n in mrank["candidates"] if n in lib]
+            if phases:
+                print_status(f"ML ranker shortlisted {len(phases)} phase(s) for "
+                             f"verification: {[p.name for p in phases]}")
             else:
-                pool = list(lib.values())
-                if not pool:
-                    raise ValueError("Reference library is empty — add or bundle phases first.")
-                mrank = rank_candidates(
-                    out_path, pool,
-                    source=str(cfg.get("ml_rank_source", "auto") or "auto").strip() or "auto",
-                    top_k=_as_int(cfg.get("ml_rank_top_k"), 5),
-                    # 'cosine' (default) or 'torch:<model.pt>' — a trained
-                    # seriesxrd-ml-train export (see docs/ml-training.md).
-                    scorer=(str(cfg.get("ml_scorer", "") or "").strip() or None))
-                manifest["ml_rank"] = mrank
-                manifest["steps"].append("ml_rank")
-                phases = [lib[n] for n in mrank["candidates"] if n in lib]
-                if phases:
-                    print_status(f"ML ranker shortlisted {len(phases)} phase(s) for "
-                                 f"verification: {[p.name for p in phases]}")
-                else:
-                    print_status("ML ranker produced no candidates — falling back to "
-                                 "the candidate selection.", "WARN")
-                    phases = None
+                print_status("ML ranker produced no candidates — falling back to "
+                             "the candidate selection.", "WARN")
+                phases = None
 
         # No ML shortlist: open-set (whole library) or the explicit Phases-tab selection.
         if phases is None:
@@ -338,9 +335,15 @@ def main() -> int:
     parser = argparse.ArgumentParser()
     parser.add_argument("--config", required=True)
     parser.add_argument("--output-json", required=True)
+    parser.add_argument("--reference", action="append")
+    parser.add_argument("--workspace")
     args = parser.parse_args()
     try:
         cfg = read_json(args.config)
+        if args.reference:
+            cfg["references"] = args.reference
+        if args.workspace:
+            cfg["workspace_root"] = args.workspace
         print_status("Analysis worker starting")
         manifest = run_analysis(cfg)
         write_json(args.output_json, manifest)

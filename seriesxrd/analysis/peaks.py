@@ -41,7 +41,7 @@ import numpy as np
 
 from .parallel import chunk_ranges, process_map_or_serial, resolve_workers
 from ..core.config import VERSION
-from ..core.provenance import manifest_provenance, write_step_provenance
+from ..core.provenance import manifest_provenance, screening_exclusions, write_step_provenance
 
 
 # Rejection flags (bitwise-OR-able).
@@ -1211,8 +1211,7 @@ def run_peak_fitting(
         spotty = bool(h5.attrs.get("spotty_sample", False))
         signal_frac = float(h5.attrs.get("signal_frac_clean", float("nan")))
         frames = h5.get("frames")
-        excluded = (np.asarray(frames["excluded"][:], dtype=bool)
-                    if frames is not None and "excluded" in frames else None)
+        excluded = screening_exclusions(h5, len(clean_raw))
         if propagate_seeds:
             seed_axis_values = np.arange(clean_raw.shape[0], dtype=float)
             seed_group_values = np.zeros(clean_raw.shape[0], dtype=int)
@@ -1232,8 +1231,8 @@ def run_peak_fitting(
     # preference order (sigmaclip if present, else hybrid).
     src_req = (source or "auto").strip().lower()
     if src_req == "auto" and spotty and spot is not None:
-        print(f"[PEAKS] Step-1 diagnosis: spotty sample (only "
-              f"{100 * signal_frac:.0f}% of signal survives the median) — "
+        print(f"[PEAKS] Step-1 diagnosis: spotty sample ("
+              f"significant-bin ratio {signal_frac:.3f}) — "
               f"auto source -> 'mean'.", flush=True)
         src_req = "mean"
     clean, used_source = build_fit_source(
@@ -1241,8 +1240,6 @@ def run_peak_fitting(
         hybrid_spike_bins=hybrid_spike_bins)
 
     n = clean.shape[0]
-    if excluded is None or excluded.size != n:
-        excluded = np.zeros(n, dtype=bool)
     if seed_axis_values is None or seed_axis_values.size != n:
         seed_axis_values = np.arange(n, dtype=float)
     if seed_group_values is None or seed_group_values.size != n:
@@ -1395,11 +1392,14 @@ def run_peak_fitting(
         with h5py.File(str(tmp), "r+") as o:
             if "peaks" in o:
                 del o["peaks"]
+            if not np.array_equal(excluded, screening_exclusions(o, n)):
+                raise ValueError("Frame exclusions changed during fitting. Rerun peak fitting.")
             gp = o.create_group("peaks")
             write_step_provenance(o, "peaks", tool="seriesxrd.analysis.peaks",
                                   schema_version=SCHEMA_VERSION)
             gp.attrs.update({"schema_version": SCHEMA_VERSION,
                              "seriesxrd_version": VERSION,
+                             "source_requested": (source or "auto").strip().lower(),
                              "source": str(used_source),
                              "sensitivity": str(preset),
                              "hybrid_spike_bins": int(hybrid_spike_bins),

@@ -38,7 +38,8 @@ import numpy as np
 
 from .identify import radial_to_d
 from ..core.config import VERSION
-from ..core.provenance import manifest_provenance, write_step_provenance
+from ..core.provenance import (check_screening_lineage, manifest_provenance,
+                               write_step_provenance)
 
 SCHEMA_VERSION = "1"
 TRACKING_AXES = ("frame", "pressure", "temperature", "time")
@@ -426,6 +427,7 @@ def run_unknowns(
         rg = h5.get("residual")
         if rg is None or "peaks" not in rg:
             raise ValueError("No /residual/peaks — run Step 3a (+ residual) first.")
+        check_screening_lineage(h5, "residual")
         gp = rg["peaks"]
         frames = np.asarray(gp["frame"][:], int)
         centers = np.asarray(gp["center"][:], float)

@@ -962,13 +962,16 @@ class CalibrationApp:
                     text=True, bufsize=1,
                 )
                 try:
+                    detail = ""
                     for line in proc.stdout:
+                        if line.strip():
+                            detail = line.strip()[:600]
                         self.log(line.rstrip())
                 except (ValueError, OSError):
                     pass
                 rc = proc.wait()
                 self.log(f"Preview worker returncode={rc}")
-                self.root.after(0, lambda: self._preview_done(rc, out_json))
+                self.root.after(0, lambda: self._preview_done(rc, out_json, detail, str(python_exe)))
             except Exception as e:
                 err = repr(e)
                 self.log(f"Preview worker launch error: {err}", "ERROR")
@@ -980,14 +983,17 @@ class CalibrationApp:
         self._update_status_bar()
         self.messagebox.showerror("Preview error", err_msg)
 
-    def _preview_done(self, rc: int, out_json: str):
+    def _preview_done(self, rc: int, out_json: str, detail="", interpreter=""):
         self._qa_running = False
         self._update_status_bar()
         if rc != 0 or not Path(out_json).exists():
             self.messagebox.showerror(
                 "Preview failed",
-                f"Preview worker return code {rc}.\n"
-                "See the console log window (Open Console Logs, top of window) for details.")
+                (detail or f"Preview worker returned {rc} without a result.")
+                + f"\n\nWorker Python: {interpreter or sys.executable}"
+                + ("\nCheck this environment's h5py and NumPy installation before retrying."
+                   if "h5py" in detail.lower() else "")
+                + "\nOpen Console Logs for the full error.")
             return
         try:
             res = read_json(out_json)

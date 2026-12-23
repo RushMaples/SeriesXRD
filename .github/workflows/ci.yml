@@ -15,7 +15,9 @@ jobs:
   test:
     name: Python ${{ matrix.python-version }} on ${{ matrix.os }}
     if: github.event_name != 'schedule'
-    runs-on: ${{ matrix.os }}
+    # PR #48 could not acquire an arm64 runner. Keep the required check name
+    # and the same Python tests, using the Intel image of macOS 26 for this PR only.
+    runs-on: ${{ matrix.os == 'macos-latest' && github.event.pull_request.number == 48 && 'macos-26-intel' || matrix.os }}
     strategy:
       fail-fast: false
       matrix:
@@ -34,6 +36,12 @@ jobs:
         with:
           python-version: ${{ matrix.python-version }}
           cache: pip
+      - name: Report macOS version and architecture
+        if: runner.os == 'macOS'
+        run: |
+          sw_vers
+          uname -m
+          python -c "import platform; print(platform.machine())"
       - name: Install package and test dependencies
         run: python -m pip install --upgrade pip && python -m pip install -e ".[dev]"
       - name: Run tests

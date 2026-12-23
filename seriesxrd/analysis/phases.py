@@ -22,6 +22,7 @@ without it.
 """
 from __future__ import annotations
 
+import hashlib
 import json
 import math
 import shutil
@@ -96,6 +97,8 @@ class Phase:
     source: str = ""
     notes: str = ""
     builtin: bool = False
+    # Set only for physically distinct populations of the same structure.
+    population: str = ""
 
     def to_dict(self, *, drop_builtin: bool = False) -> Dict[str, Any]:
         d = asdict(self)
@@ -128,6 +131,27 @@ class Phase:
 # ---------------------------------------------------------------------------
 # Loading / merging
 # ---------------------------------------------------------------------------
+
+def phase_snapshot(phase: Phase) -> str:
+    """Canonical simulation inputs, independent of workstation and notes.
+
+    A CIF supersedes the site list during simulation. Use its content digest,
+    never a private path. Reflection arrays are also stored in /identify.
+    """
+    record = phase.to_dict()
+    path = record.pop("cif_path", "")
+    if not phase.population:
+        record.pop("population", None)  # unchanged snapshots remain compatible
+    for key in ("notes", "source", "builtin"):
+        record.pop(key, None)
+    if path and Path(path).is_file():
+        h = hashlib.sha256()
+        with Path(path).open("rb") as stream:
+            for block in iter(lambda: stream.read(1024 * 1024), b""):
+                h.update(block)
+        record["cif_sha256"] = h.hexdigest()
+    return json.dumps(record, sort_keys=True, separators=(",", ":"))
+
 
 def _read_json(path: Path) -> Any:
     try:
@@ -189,6 +213,98 @@ def load_library(workspace: "str | Path") -> "Dict[str, Phase]":
         p.builtin = False
         lib[name] = p
     return lib
+
+
+def fitted_references(h5, library):
+    """Use the fitted definition for plots and exports, even after a workspace edit.
+
+    Older files without a snapshot retain library lookup. Never substitute a
+    different reference for a known snapshot or open a path from an HDF5 file.
+    """
+    result = dict(library)
+    bundled = load_bundled()
+    for key, group in h5.get("identify", {}).items():
+        if "phase_snapshot_json" not in group:
+            continue
+        name = str(group.attrs.get("name", key))
+        saved = group["phase_snapshot_json"].asstr()[()]
+        local = result.pop(name, None)
+        for candidate in (local, bundled.get(name)):
+            if candidate and phase_snapshot(candidate) == saved:
+                result[name] = candidate
+                break
+        else:
+            record = json.loads(saved)
+            if "cif_sha256" not in record and "cif_path" not in record:
+                phase = Phase.from_dict(record)
+                if phase.name == name and phase_snapshot(phase) == saved:
+                    result[name] = phase
+    return result
+
+
+def validate_phase_names(names):
+    """Phase groups replace '/' with '_', so distinct names can collide."""
+    keys = {}
+    for name in names:
+        key = name.replace("/", "_")
+        if not key.strip() or key == "." or "\x00" in name:
+            raise ValueError(f"Invalid phase name: {name!r}.")
+        if key in keys:
+            raise ValueError(f"Phase names {keys[key]!r} and {name!r} refer to the same "
+                             "HDF5 group. Select each phase once and use distinct names.")
+        keys[key] = name
+
+
+def select_references(library, names, overrides=(), *, choose=None):
+    """Resolve a single analysis run without modifying either library.
+
+    names=None requests the whole library (including the ML candidate pool).
+    Explicit selection is strict. Open searches may omit metadata-only entries.
+    """
+    all_phases = names is None
+    selected = list(library) if all_phases else list(names)
+    validate_phase_names(selected)
+    if not selected:
+        raise ValueError("Select candidate phases or enable a whole-library search.")
+    unknown = [name for name in selected if name not in library]
+    if unknown:
+        raise ValueError(f"Unknown phase(s): {', '.join(unknown)}. Check the Phases tab and workspace.")
+    choices = {}
+    for item in overrides:
+        name, _, origin = item.rpartition("=")
+        if name in choices or name not in selected or origin not in ("bundled", "workspace"):
+            raise ValueError(f"Invalid reference choice {item!r}. Specify each selected name once, "
+                             "e.g. --reference Ne=bundled.")
+        choices[name] = origin
+    defaults = load_bundled()
+    resolved = {}
+    for name in selected:
+        local = library[name]
+        base = defaults.get(name)
+        source = choices.get(name)
+        if source == "workspace" and local.builtin:
+            raise ValueError(f"No workspace definition for {name!r}.")
+        if source == "bundled" and base is None:
+            raise ValueError(f"No bundled definition for {name!r}.")
+        if not source and not local.builtin and base and phase_snapshot(local) != phase_snapshot(base):
+            if choose is None:
+                raise ValueError(
+                    f"Conflicting definitions of {name!r}. Bundled {eos_summary(base.eos)}, "
+                    f"workspace {eos_summary(local.eos)}. Choose --reference {name}=bundled "
+                    f"or --reference {name}=workspace.")
+            source = choose(name, base, local)
+            if source not in ("bundled", "workspace"):
+                raise ValueError("Reference selection cancelled.")
+        phase = base if source == "bundled" else local
+        if not phase.has_structure():
+            if all_phases and name not in choices:
+                continue
+            raise ValueError(f"{name!r} lacks atomic sites. Import a CIF with atom coordinates "
+                             "on the Phases tab or deselect this entry.")
+        resolved[name] = phase
+    if not resolved:
+        raise ValueError("No simulatable phases. Import a CIF with atom coordinates on the Phases tab.")
+    return resolved
 
 
 def list_phases(workspace: "str | Path") -> "List[Phase]":
@@ -256,7 +372,7 @@ def _require_pymatgen():
     if not pymatgen_available():
         raise RuntimeError(
             "pymatgen is not installed — install it (pip install pymatgen) to "
-            "parse CIFs and simulate patterns, or enter lattice/EOS by hand.")
+            "parse CIFs and simulate patterns. Steps 1 and 2 work without phase matching.")
 
 
 def _cif_lacks_coordinates(cif_path: "str | Path") -> bool:
