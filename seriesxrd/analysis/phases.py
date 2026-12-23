@@ -242,6 +242,19 @@ def fitted_references(h5, library):
     return result
 
 
+def validate_phase_names(names):
+    """Phase groups replace '/' with '_', so distinct names can collide."""
+    keys = {}
+    for name in names:
+        key = name.replace("/", "_")
+        if not key.strip() or key == "." or "\x00" in name:
+            raise ValueError(f"Invalid phase name: {name!r}.")
+        if key in keys:
+            raise ValueError(f"Phase names {keys[key]!r} and {name!r} refer to the same "
+                             "HDF5 group. Select each phase once and use distinct names.")
+        keys[key] = name
+
+
 def select_references(library, names, overrides=(), *, choose=None):
     """Resolve a single analysis run without modifying either library.
 
@@ -249,7 +262,8 @@ def select_references(library, names, overrides=(), *, choose=None):
     Explicit selection is strict. Open searches may omit metadata-only entries.
     """
     all_phases = names is None
-    selected = list(library) if all_phases else list(dict.fromkeys(names))
+    selected = list(library) if all_phases else list(names)
+    validate_phase_names(selected)
     if not selected:
         raise ValueError("Select candidate phases or enable a whole-library search.")
     unknown = [name for name in selected if name not in library]

@@ -15,6 +15,12 @@ def library(tmp_path):
     return phases.load_library(tmp_path)
 
 
+@pytest.mark.parametrize("names", [["W", "W"], ["A/B", "A_B"]])
+def test_reject_duplicate_storage_keys(names):
+    with pytest.raises(ValueError, match="same HDF5 group"):
+        phases.select_references({}, names)
+
+
 def test_choose_reference_per_run(library):
     resolve = phases.select_references
     with pytest.raises(ValueError, match="Ne=bundled"):
@@ -63,6 +69,22 @@ def test_cli_stops_before_background(tmp_path, library, monkeypatch, capsys):
     assert batch.main([str(reduced), "--steps", "123", "--phases", "Ne",
                        "--workspace", str(tmp_path)]) == 1
     assert "Ne=bundled" in capsys.readouterr().out
+
+
+def test_legacy_mask_shape_cannot_silently_enable_every_frame(tmp_path, monkeypatch):
+    from seriesxrd.analysis import identify, residual
+    from test_residual import _build_residual_h5
+
+    path = tmp_path / "legacy.h5"
+    _build_residual_h5(path, n_matched=3)
+    with h5py.File(path, "r+") as h5:
+        h5.create_dataset("frames/excluded", data=[0, 1])
+    original = path.read_bytes()
+    monkeypatch.setattr(identify, "pymatgen_available", lambda: True)
+    for step in (identify.run_identification, residual.run_residual):
+        with pytest.raises(ValueError, match="exclusion flag per frame"):
+            step(path, [replace(phases.load_bundled()["W"], name="KnownX")])
+        assert path.read_bytes() == original
 
 
 def test_worker_reports_missing_backend_before_processing(monkeypatch):

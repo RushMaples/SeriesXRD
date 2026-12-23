@@ -36,10 +36,10 @@ import numpy as np
 from .identify import radial_to_d, predicted_d, _parse_hkl, _h5_safe, DEFAULT_MIN_MATCHED
 from .peaks import (pseudo_voigt, fit_pattern, build_fit_source,
                     DEFAULT_MAX_REL_MISFIT)
-from .phases import Phase, phase_snapshot
+from .phases import Phase, phase_snapshot, validate_phase_names
 from ..core.config import VERSION
 from ..core.provenance import (check_screening_lineage, manifest_provenance,
-                               write_step_provenance)
+                               screening_exclusions, write_step_provenance)
 
 SCHEMA_VERSION = "1"
 
@@ -217,6 +217,8 @@ def run_residual(
     if not src.is_file():
         raise FileNotFoundError(f"Analysis HDF5 not found: {src}")
     dst = Path(out_h5).expanduser().resolve() if out_h5 else src
+    phases = list(phases)
+    validate_phase_names(p.name for p in phases)
     by_name = {p.name: p for p in phases}
 
     with h5py.File(str(src), "r") as h5:
@@ -312,8 +314,7 @@ def run_residual(
             }
         pk = _read_peaks(h5)
         frames = h5.get("frames")
-        excluded = (np.asarray(frames["excluded"][:], dtype=bool)
-                    if frames is not None and "excluded" in frames else None)
+        excluded = screening_exclusions(h5, clean.shape[0])
         temperature = (np.asarray(frames["temperature"][:], dtype=float)
                        if use_temperature and frames is not None and "temperature" in frames else None)
         if fitted_inputs is not None and "run_id" in idg.attrs:
@@ -323,8 +324,6 @@ def run_residual(
                            if "temperature" in fitted_inputs else None)
 
     n, nb = clean.shape
-    if excluded is None or excluded.size != n:
-        excluded = np.zeros(n, dtype=bool)
 
     # Never subtract amplitudes fitted on another channel. Old files without
     # a source attribute still use their historical default ('clean').

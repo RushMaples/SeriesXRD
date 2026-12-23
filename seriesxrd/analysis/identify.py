@@ -35,10 +35,11 @@ import numpy as np
 
 from .phases import (Phase, simulate_pattern, compression_at_pressure,
                      pymatgen_available, has_axial_eos, has_pressure_dof, axial_scales,
-                     valid_pressure_max, thermal_scale, phase_snapshot)
+                     valid_pressure_max, thermal_scale, phase_snapshot,
+                     validate_phase_names)
 from .parallel import chunk_ranges, process_map_or_serial, resolve_workers
 from ..core.config import VERSION
-from ..core.provenance import manifest_provenance, write_step_provenance
+from ..core.provenance import manifest_provenance, screening_exclusions, write_step_provenance
 
 SCHEMA_VERSION = "1"
 
@@ -829,7 +830,8 @@ def run_identification(
     if not pymatgen_available():
         raise RuntimeError(
             "pymatgen is required for Step 3a phase matching (pip install pymatgen).")
-    phases = [p for p in phases]
+    phases = list(phases)
+    validate_phase_names(p.name for p in phases)
     if not phases:
         raise ValueError("No candidate phases supplied — enable some on the Phases tab.")
     # Open-set mode sweeps the whole library, which can include phases with no
@@ -863,8 +865,7 @@ def run_identification(
             source_reduced = source_reduced.decode("utf-8", "replace")
         n, peaks_by_frame, amps_by_frame, cerrs_by_frame = _read_good_peaks_by_frame(h5)
         frames = h5.get("frames")
-        excluded = (np.asarray(frames["excluded"][:], dtype=bool)
-                    if frames is not None and "excluded" in frames else None)
+        excluded = screening_exclusions(h5, n)
         # Frame pressure prior (+ optional per-frame uncertainty) — written by
         # Step 1 from filenames, or by a frame_metadata CSV import. An explicit
         # pressure_by_frame argument overrides whatever is on disk.
@@ -877,8 +878,6 @@ def run_identification(
         file_names = ([x.decode("utf-8", "replace") if isinstance(x, (bytes, bytearray))
                        else str(x) for x in frames["filename"][:]]
                       if frames is not None and "filename" in frames else None)
-    if excluded is None or excluded.size != n:
-        excluded = np.zeros(n, dtype=bool)
 
     def _as_n(arr):
         if arr is None:
