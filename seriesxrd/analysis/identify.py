@@ -35,7 +35,7 @@ import numpy as np
 
 from .phases import (Phase, simulate_pattern, compression_at_pressure,
                      pymatgen_available, has_axial_eos, has_pressure_dof, axial_scales,
-                     valid_pressure_max, thermal_scale)
+                     valid_pressure_max, thermal_scale, phase_snapshot)
 from .parallel import chunk_ranges, process_map_or_serial, resolve_workers
 from ..core.config import VERSION
 from ..core.provenance import manifest_provenance, write_step_provenance
@@ -963,6 +963,10 @@ def run_identification(
     # single frame is scored, and `workers` does not touch it because the fan-out
     # happens afterwards. So simulate in a pool too. Phases are independent here
     # and results are keyed by name, so this changes timing only.
+    keys = [_h5_safe(ph.name) for ph in phases]
+    if len(keys) != len(set(keys)):
+        raise ValueError("Selected phase names collide in HDF5. Rename the duplicate entries.")
+    snapshots = {ph.name: phase_snapshot(ph) for ph in phases}
     refl_cache = {}
     t_sim = time.time()
     simulation_payloads = [
@@ -990,6 +994,7 @@ def run_identification(
         raise ValueError("No phases could be simulated for identification.")
     refls = [refl_cache[ph.name] for ph in phases]
 
+    prior_origin = "override" if pressure_by_frame is not None else "frames"
     # Marker-derived prior: when no metadata pressure exists but the user asked
     # for it, fit only the pressure-marker phases first and adopt the best
     # marker's per-frame pressure as the prior that primes the full pass.
@@ -1022,6 +1027,7 @@ def run_identification(
                         est[j] = r["pressure"]
             if np.any(np.isfinite(est)):
                 prior_pressure = est
+                prior_origin = "marker"
                 print(f"[IDENTIFY] marker prior set for "
                       f"{int(np.sum(np.isfinite(est)))}/{n} frames", flush=True)
 
@@ -1119,14 +1125,38 @@ def run_identification(
                 "min_matched": int(min_matched),
                 "seen_conf": float(seen_conf),
                 "n_pressure_prior": int(n_prior),
+                "pressure_prior_origin": prior_origin if n_prior else "none",
+                "use_frame_pressure": bool(use_frame_pressure),
+                "use_frame_temperature": bool(use_frame_temperature),
+                "marker_prior": bool(marker_prior),
                 "intensity_k": float(intensity_k),
                 "sim_d_min": float(sim_d_min),
                 "sim_max_refl": int(sim_max_refl),
                 "n_temperature": int(np.sum(np.isfinite(frame_temperature))
                                      if frame_temperature is not None else 0),
             })
+            # Keep frame-valued inputs away from the phase groups: readers
+            # iterate /identify expecting exactly one child per reference.
+            used_inputs = o.require_group("provenance")
+            if "identification_inputs" in used_inputs:
+                del used_inputs["identification_inputs"]
+            inputs = used_inputs.create_group("identification_inputs")
+            inputs.attrs["run_id"] = gid.attrs["run_id"]
+            if prior_pressure is not None:
+                inputs.create_dataset("pressure_gpa", data=prior_pressure)
+            if n_prior:
+                inputs.create_dataset("half_width_gpa", data=windows)
+            if frame_temperature is not None:
+                inputs.create_dataset("temperature", data=frame_temperature)
             for ph in phases:
+                snapshot = snapshots[ph.name]
+                if phase_snapshot(ph) != snapshot:
+                    raise ValueError(f"Phase {ph.name!r} changed during simulation. Rerun identification.")
                 g = gid.create_group(_h5_safe(ph.name))
+                g.attrs["builtin"] = bool(ph.builtin)
+                g.attrs["reference_source"] = str(ph.source or "")
+                g.create_dataset("phase_snapshot_json", data=snapshot,
+                                 dtype=h5py.string_dtype(encoding="utf-8"))
                 # prior_penalized: did the pressure prior actually pull this phase's
                 # confidence down on any live frame? (penalty noticeably below 1.)
                 pp_live = results[ph.name]["prior_penalty"][~excluded] if (~excluded).any() \

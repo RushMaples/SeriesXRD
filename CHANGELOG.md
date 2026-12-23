@@ -5,6 +5,16 @@ semantic versioning once a stable public API is declared.
 
 ## [Unreleased]
 
+- Check phase definitions before processing. Choose between conflicting
+  workspace and bundled definitions for each run. Keep the fitted model
+  available for plots and refinement exports.
+- During subtraction, alternative pressure fits to the same structure now
+  compete for each reflection. Distinct physical populations can be named
+  explicitly. This can change assignments, residual peaks and track counts.
+- Record screening inputs and stage dependencies. Check counts and export
+  separate manual review and screening sheets with `seriesxrd-audit`.
+- Show calibration preview errors with the worker's Python executable.
+
 ## [0.5.0] - 2026-08-13
 
 ### Added

@@ -50,7 +50,7 @@ import numpy as np
 
 from .heatmap import _peaks_fit_source
 from .peaks import build_fit_source
-from .phases import Phase, load_library, pymatgen_available, structure_from_phase
+from .phases import Phase, fitted_references, load_library, pymatgen_available, structure_from_phase
 from .refine_import import write_gsasii_export_helper
 from ..core.config import write_json
 from ..core.provenance import manifest_provenance
@@ -738,15 +738,15 @@ def export_refinement_bundle(
         else:
             phase_names = [str(p) for p in phases]
 
-    ws = Path(workspace).expanduser() if workspace is not None else src.parent
-    lib = load_library(ws)
+        ws = Path(workspace).expanduser() if workspace is not None else src.parent
+        lib = fitted_references(h5, load_library(ws))
     have_pymatgen = pymatgen_available()
 
     for name in phase_names:
         ph: "Optional[Phase]" = lib.get(name)
         if ph is None:
             manifest["phases_skipped"].append(
-                {"name": name, "reason": "not found in the phase library "
+                {"name": name, "reason": "not found in the phase library or differs from the fitted reference "
                                           f"(workspace={ws})"})
             continue
 

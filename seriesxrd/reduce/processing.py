@@ -488,6 +488,11 @@ def reduce_dataset(config: Dict[str, Any]) -> Dict[str, Any]:
                 "npt_1d_mode": npt_mode,
                 "robust_quant_halfwidth": float(settings.get("robust_quant_halfwidth", 0.0)),
             })
+            h5.attrs.update({
+                "sigmaclip_1d": bool(settings["sigmaclip_1d"]),
+                "sigmaclip_thresh": float(settings["sigmaclip_thresh"]),
+                "sigmaclip_maxiter": int(settings["sigmaclip_maxiter"]),
+            })
             h5.attrs["poni_text"] = Path(handoff.accepted_poni).read_text(encoding="utf-8", errors="replace")
             g_pat = h5.create_group("patterns")
             ds_int = g_pat.create_dataset("intensity", shape=(total, settings["npt_1d"]), dtype="f4", fillvalue=np.nan)
@@ -497,6 +502,9 @@ def reduce_dataset(config: Dict[str, Any]) -> Dict[str, Any]:
             g_frames = h5.create_group("frames")
             g_frames.attrs["dataset_dir"] = str(dataset_root)
             str_dt = h5py.string_dtype(encoding="utf-8")
+            ds_estimator = (g_frames.create_dataset(
+                "robust_estimator", shape=(total,), dtype=str_dt)
+                if ds_rob is not None else None)
             ds_files = g_frames.create_dataset("filename", shape=(total,), dtype=str_dt)
             ds_ok = g_frames.create_dataset("ok", shape=(total,), dtype="?")
             ds_sec = g_frames.create_dataset("seconds", shape=(total,), dtype="f4")
@@ -567,6 +575,10 @@ def reduce_dataset(config: Dict[str, Any]) -> Dict[str, Any]:
                 nonlocal radial_written, ds_cake, ds_cake_idx, done, cake_slot
                 i = r["index"]
                 ds_ok[i] = r["ok"]
+                if ds_estimator is not None:
+                    ds_estimator[i] = (
+                        r.get("robust_estimator", "unknown")
+                        if r["ok"] and "intensity_robust" in r else "unavailable")
                 ds_sec[i] = r.get("seconds", 0.0)
                 if not r["ok"]:
                     failures.append({"file": r["file"], "error": r["error"]})
@@ -639,6 +651,12 @@ def reduce_dataset(config: Dict[str, Any]) -> Dict[str, Any]:
 
             # A6: record whether the radial axis was populated.
             h5.attrs["radial_written"] = bool(radial_written)
+            if ds_estimator is not None:
+                h5.attrs["robust_estimator"] = (
+                    robust_estimators[0] if len(robust_estimators) == 1
+                    else "mixed" if robust_estimators else "unavailable")
+                h5.attrs["robust_unavailable_frames"] = int(
+                    np.count_nonzero(ds_estimator.asstr()[:] == "unavailable"))
 
             # A1: resize cake datasets down to actually-written rows (removes
             # phantom -1/NaN rows when some caked frames failed).
@@ -687,7 +705,8 @@ def reduce_dataset(config: Dict[str, Any]) -> Dict[str, Any]:
     if manifest_nexus:
         manifest["nexus_metadata"] = manifest_nexus
     if robust_estimators:
-        manifest["robust_estimator"] = robust_estimators[0]
+        manifest["robust_estimator"] = (robust_estimators[0] if len(robust_estimators) == 1
+                                        else "mixed")
         if len(robust_estimators) > 1:   # mixed pyFAI fallbacks across workers
             manifest["robust_estimators_all"] = robust_estimators
         if any(e.startswith("median(band_unsupported") for e in robust_estimators):

@@ -246,6 +246,37 @@ def _test_residual_refit_uses_peak_window():
         assert not any(abs(c - 7.0) < 0.1 for c in centers), centers
 
 
+def test_pressure_aliases_share_lines_unless_distinct_populations(tmp_path):
+    from dataclasses import replace
+    import json
+    import h5py
+    from seriesxrd.analysis.phases import load_bundled
+
+    known = replace(load_bundled()["W"], name="KnownX")
+    for population, expected in [("", 1), ("gasket", 2)]:
+        path = tmp_path / "example.h5"
+        _build_residual_h5(path, n_matched=3)
+        with h5py.File(path, "r+") as f:
+            f["peaks/center"][1] = 3.01
+            f.copy("identify/KnownX", "identify/Alias")
+        alias = replace(known, name="Alias", pressure_assumption="ignore_prior",
+                        population=population)
+        manifest = run_residual(path, [known, alias], rel_tol=0.01)
+        assert manifest["n_explained"] == expected
+        with h5py.File(path, "r") as f:
+            shared = json.loads(f["residual"].attrs["shared_reference_lines"])
+            assert shared == manifest["shared_reference_lines"]
+            assert bool(shared) == (population == "")
+
+
+def test_closest_alias_wins_without_blocking_other_lines():
+    labels, _ = attribute_peaks(
+        np.array([3.01, 3.1, 2.0, 4.0]),
+        {"W": np.array([3., 2.]), "free": np.array([3.1, 2.1]), "other": np.array([4.])},
+        0.01, families={"free": "W"})
+    assert labels == ["", "free", "W", "other"]
+
+
 def test_residual_suite() -> None:
     _test_attribute_peaks()
     _test_attribute_one_to_one()

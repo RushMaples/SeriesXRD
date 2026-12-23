@@ -251,6 +251,31 @@ Twelve tabs. Tabs 1–6 configure a run, tab 7 runs it, and tabs 8–12 review r
    anisotropic compression); "Import CIF…" parses a CIF via pymatgen (or
    stores it for manual completion if pymatgen is absent).
 
+   When a workspace and the bundled library define the same name
+   differently, choose a reference for this run. **Yes** selects bundled,
+   **No** selects workspace and **Cancel** stops before processing. Neither
+   definition is overwritten. In the CLI, repeat `--reference` once per
+   conflict. For example, with the workspace in the current directory,
+
+   ```sh
+   seriesxrd-analyze reduced.h5 --workspace . --phases W,Ne --reference Ne=bundled
+   ```
+
+   To use your local Ne parameters, replace the last argument with
+   `Ne=workspace`. Check the equation of state against your experiment.
+   Step 3 requires `python -m pip install "seriesxrd[phases]"` in the worker
+   environment. Use `--steps 12` for background and peak fitting alone.
+
+   **Physical population** can stay blank for alternative pressure models
+   of the same material. During subtraction, entries with identical
+   structural inputs and identical ordered reflection lists share one
+   assignment per reflection per frame. The closest eligible match wins.
+   Use different population labels only when there is independent evidence
+   for distinct sources. A second pressure fit alone does not establish
+   that. Recompute identification, subtraction and tracking after changing
+   the model. The `shared_reference_lines` attribute on `/residual` records
+   which names shared assignments.
+
    Two things worth knowing about imported CIFs. Natural-sample structures
    often share a site between species with occupancies summing above 1;
    pymatgen rejects those outright, so seriesxrd retries with a relaxed
@@ -903,6 +928,24 @@ transform parameters, support definitions, and provenance. Both files and
 their sample-specific manifests are retained in a shared result folder.
 
 ## 7. File management
+
+### Checking a completed screening run
+
+Close the writer first. On a file with peaks, identification, subtraction
+and unknown tracking, run
+
+```sh
+seriesxrd-audit analysis.h5 --require-lineage --manual-csv review.csv --screening-csv counts.csv
+```
+
+The command checks the linked stages and counts, prints a JSON summary
+and hashes the analysis file. It refuses to overwrite existing CSVs.
+Give the reviewer only `review.csv` and the corresponding raw observations.
+Keep `counts.csv` separate until labels are fixed. Join by analysis hash
+and zero-based frame number. For older files omit `--require-lineage` to
+check available counts. Missing run history cannot be reconstructed from
+counts alone. These checks measure consistency, not identification accuracy.
+
 
 ### 7.1 Workspace layout
 

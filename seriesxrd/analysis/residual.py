@@ -25,6 +25,7 @@ attribution. Depends on numpy + scipy (via :mod:`peaks`); requires that
 """
 from __future__ import annotations
 
+import json
 import os
 import shutil
 from pathlib import Path
@@ -35,9 +36,10 @@ import numpy as np
 from .identify import radial_to_d, predicted_d, _parse_hkl, _h5_safe, DEFAULT_MIN_MATCHED
 from .peaks import (pseudo_voigt, fit_pattern, build_fit_source,
                     DEFAULT_MAX_REL_MISFIT)
-from .phases import Phase
+from .phases import Phase, phase_snapshot
 from ..core.config import VERSION
-from ..core.provenance import manifest_provenance, write_step_provenance
+from ..core.provenance import (check_screening_lineage, manifest_provenance,
+                               write_step_provenance)
 
 SCHEMA_VERSION = "1"
 
@@ -46,9 +48,31 @@ SCHEMA_VERSION = "1"
 # Per-frame attribution + subtraction
 # ---------------------------------------------------------------------------
 
+def _reference_families(pinfo):
+    """Aliases for the same structure compete for one copy of each line.
+
+    Match exact cached line lists and structural inputs, independent of the
+    fitted pressure, phase name, role or EoS. A named population permits a
+    genuinely separate set of reflections. Never infer identity from proximity.
+    """
+    seen, families = {}, {}
+    for name, info in pinfo.items():
+        ph = info["phase"]
+        if not ph.has_structure():
+            continue  # incomplete legacy record, insufficient identity evidence
+        model = json.loads(phase_snapshot(ph))
+        structure = model.get("cif_sha256") or json.dumps(
+            [ph.space_group, ph.lattice, ph.atoms], sort_keys=True)
+        key = (structure, ph.population.strip(), tuple(info["refl_d"]),
+               tuple(info["refl_hkl"] or ()))
+        families[name] = seen.setdefault(key, name)
+    return families
+
+
 def attribute_peaks(obs_d: np.ndarray,
                     phase_preds: "Dict[str, np.ndarray]",
-                    rel_tol: float) -> "Tuple[List[str], np.ndarray]":
+                    rel_tol: float, *,
+                    families: Optional[Dict[str, str]] = None) -> "Tuple[List[str], np.ndarray]":
     """Assign observed peaks to present phases by greedy ONE-TO-ONE matching.
 
     ``phase_preds`` maps phase name -> predicted d-spacings (already scaled to
@@ -85,12 +109,14 @@ def attribute_peaks(obs_d: np.ndarray,
                     cands.append((rel, i, name, j))
     cands.sort(key=lambda c: c[0])
     used_obs: set = set()
-    used_line: set = set()                          # (phase, line index)
+    used_line: set = set()  # (structural population, line index)
+    families = families or {}
     for rel, i, name, j in cands:
-        if i in used_obs or (name, j) in used_line:
+        line = (families.get(name, name), j)
+        if i in used_obs or line in used_line:
             continue
         used_obs.add(i)
-        used_line.add((name, j))
+        used_line.add(line)
         labels[i] = name
         explained[i] = True
     return labels, explained
@@ -258,6 +284,9 @@ def run_residual(
         if idg is None:
             raise ValueError(
                 "Analysis file lacks /identify — run Step 3a (phase matching) first.")
+        check_screening_lineage(h5, "identify")
+        use_temperature = bool(idg.attrs.get("use_frame_temperature", True))
+        fitted_inputs = h5.get("provenance/identification_inputs")
         wavelength = float(idg.attrs.get("wavelength", 0.0) or 0.0) or None
         # Per-phase confidence, pressure and cached ambient reflections.
         pinfo: Dict[str, Dict[str, Any]] = {}
@@ -265,6 +294,12 @@ def run_residual(
             g = idg.get(_h5_safe(name))
             if g is None or "refl_d" not in g:
                 continue
+            if "phase_snapshot_json" in g:
+                saved = g["phase_snapshot_json"].asstr()[()]
+                if saved != phase_snapshot(ph):
+                    raise ValueError(
+                        f"Reference {name!r} differs from the fitted structure or EoS. "
+                        "Restore the original reference or rerun identification.")
             pinfo[name] = {
                 "phase": ph,
                 "conf": np.asarray(g["confidence"][:], float),
@@ -280,21 +315,30 @@ def run_residual(
         excluded = (np.asarray(frames["excluded"][:], dtype=bool)
                     if frames is not None and "excluded" in frames else None)
         temperature = (np.asarray(frames["temperature"][:], dtype=float)
-                       if frames is not None and "temperature" in frames else None)
+                       if use_temperature and frames is not None and "temperature" in frames else None)
+        if fitted_inputs is not None and "run_id" in idg.attrs:
+            if fitted_inputs.attrs.get("run_id") != idg.attrs["run_id"]:
+                raise ValueError("Mismatched identification inputs. Rerun identification.")
+            temperature = (np.asarray(fitted_inputs["temperature"][:], dtype=float)
+                           if "temperature" in fitted_inputs else None)
 
     n, nb = clean.shape
     if excluded is None or excluded.size != n:
         excluded = np.zeros(n, dtype=bool)
 
-    # The base we subtract from and re-fit: the recorded Step-2 fit source,
-    # falling back to clean if a needed residual channel is missing.
+    # Never subtract amplitudes fitted on another channel. Old files without
+    # a source attribute still use their historical default ('clean').
     try:
         fit_src, used_source = build_fit_source(
             want_source, clean, spot_residual=spot_res, sigmaclip_residual=sc_res,
             hybrid_spike_bins=hybrid_spike_bins)
+        if used_source != want_source.strip().lower():
+            raise ValueError("Stored fit source must be a resolved channel.")
         fit_src = np.asarray(fit_src, dtype=float)
-    except ValueError:
-        fit_src, used_source = clean, "clean"
+    except ValueError as exc:
+        raise ValueError(
+            f"Cannot reconstruct the fitted channel {want_source!r}. "
+            f"Rebuild background and peaks before subtraction. {exc}") from exc
 
     P = pk["frame"].size
     peak_phase = np.array([""] * P, dtype=object)
@@ -312,6 +356,10 @@ def run_residual(
     order = np.argsort(pk["frame"], kind="stable")
     good_all = pk["flag"] == 0
 
+    families = _reference_families(pinfo)
+    shared = {k: v for k, v in families.items() if k != v}
+    if shared:
+        print(f"[RESIDUAL] Shared reference lines (alias -> first entry): {shared}", flush=True)
     n_present_total = 0
     for i in range(n):
         cln = fit_src[i]
@@ -328,7 +376,7 @@ def run_residual(
             # explicitly allows sparse/marker-only matches.
             preds: Dict[str, np.ndarray] = {}
             for name, info in pinfo.items():
-                if info["conf"][i] <= float(seen_conf):
+                if not np.isfinite(info["conf"][i]) or info["conf"][i] <= float(seen_conf):
                     continue
                 nm = info["n_matched"]
                 if (not allow_sparse) and nm is not None and nm[i] < int(min_matched):
@@ -339,7 +387,7 @@ def run_residual(
                                             info["refl_hkl"], info["press"][i], T_i)
             n_present_total += len(preds)
             labels, explained = attribute_peaks(np.where(valid, obs_d, np.inf),
-                                                preds, rel_tol)
+                                                preds, rel_tol, families=families)
             explained &= valid
             for j, r in enumerate(good_rows):
                 peak_phase[r] = labels[j]
@@ -399,6 +447,7 @@ def run_residual(
                 "local_baseline_bins": int(r_detrend),
                 "min_matched": int(min_matched), "allow_sparse": bool(allow_sparse),
                 "source": str(used_source), "phases": ", ".join(by_name),
+                "shared_reference_lines": json.dumps(shared, sort_keys=True),
             })
             g.create_dataset("clean", data=residual, compression="gzip", compression_opts=1)
             g.create_dataset("explained_counts", data=explained_counts)
@@ -440,7 +489,7 @@ def run_residual(
         "local_baseline_bins": int(r_detrend),
         "n_explained": n_explained, "n_unexplained": n_unexplained,
         "n_residual_peaks": int(len(rd_frame)),
-        "phases": list(by_name),
+        "phases": list(by_name), "shared_reference_lines": shared,
     }
     print(f"[RESIDUAL] done -> {dst}  ({n_explained} peaks removed as known, "
           f"{n_unexplained} unexplained, {len(rd_frame)} residual peaks)", flush=True)

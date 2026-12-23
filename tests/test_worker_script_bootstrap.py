@@ -25,7 +25,9 @@ def test_worker_script_path_handles_lazy_ml_imports(monkeypatch):
     import seriesxrd.analysis.phases as phases_mod
     import seriesxrd.analysis.residual as residual_mod
 
-    monkeypatch.setattr(phases_mod, "pymatgen_available", lambda: False)
+    import seriesxrd.analysis.ml_rank as rank_mod
+    monkeypatch.setattr(phases_mod, "pymatgen_available", lambda: True)
+    monkeypatch.setattr(rank_mod, "rank_candidates", lambda *a, **kw: {"candidates": ["Au"]})
 
     def _fake_identify(path, phases, **kwargs):
         return {"out_h5": str(path), "phases": [p.name for p in phases]}
@@ -66,7 +68,7 @@ def test_worker_script_path_handles_lazy_ml_imports(monkeypatch):
             assert int(e.code or 0) == 0
 
         manifest = json.loads(out_json.read_text(encoding="utf-8"))
-        assert manifest["steps"] == ["identify", "residual"]
+        assert manifest["steps"] == ["ml_rank", "identify", "residual"]
         assert manifest["analysis_h5_file"] == str(analysis_h5)
 
 

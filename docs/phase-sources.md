@@ -56,7 +56,7 @@ the Phases tab.
 |---|---|---|---|---|
 | Re (gasket) | hcp, 2.7609 / 4.4576 | **Vinet**: 29.43, 352.6, 4.56 | DAC to 144 GPa (He medium) | Anzellini et al. (2014) [9] |
 | Stainless steel (gasket) | — | none | generic contaminant category; grade-dependent | — |
-| Ne (medium) | fcc, 4.464 | **Vinet**: 88.967, 1.16, 8.23 | DAC to 209 GPa; V0/K0 are zero-pressure extrapolations of the solid | Dewaele et al. (2008) [10] |
+| Ne (medium) | fcc, 4.464 | **Vinet**: 88.967, 1.16, 8.23 | Solid Ne, Vinet fit at 300 K. V0 is extrapolated | Fei et al. (2007), Table 1 [12] |
 | Ar (medium) | fcc, 5.30 | 148.88, 2.7, 7.2 (zero-pressure extrapolation) | shock + static comparison | Ross, Mao, Bell & Xu (1986) [11]; see also [10] |
 | He (medium) | — | none bundled (solidifies ~11.5 GPa) | enter parameters from the source if needed | Loubeyre et al. (1993) [14] |
 | Diamond (anvil) | Fd-3m, 3.56712 | 45.38, 446.0, 4.0 (K0′ fixed at 4) | single-crystal DAC to 140 GPa | Occelli, Loubeyre & LeToullec (2003) [15] |

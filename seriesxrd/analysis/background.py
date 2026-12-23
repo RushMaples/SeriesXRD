@@ -363,7 +363,13 @@ def run_background_separation(
         # Binning provenance carried forward so any analysis file shows how the
         # 1D bin count was chosen (auto/explicit/fallback + the suggestion).
         npt_prov = {k: h5.attrs[k] for k in
-                    ("npt_1d", "npt_1d_mode", "npt_1d_suggested") if k in h5.attrs}
+                    ("npt_1d", "npt_1d_mode", "npt_1d_suggested",
+                     "robust_quant_halfwidth", "robust_estimator",
+                     "robust_unavailable_frames", "sigmaclip_1d",
+                     "sigmaclip_thresh", "sigmaclip_maxiter",
+                     "poni_sha256", "mask_sha256") if k in h5.attrs}
+        estimates = (h5["frames/robust_estimator"].asstr()[:]
+                     if "frames/robust_estimator" in h5 else None)
         frames = h5.get("frames")
         names = None
         if frames is not None and "filename" in frames:
@@ -562,11 +568,15 @@ def run_background_separation(
                 "n_straightened": int(n_straightened),
                 "signal_frac_clean": float(diag["signal_frac_clean"]),
                 "spotty_sample": bool(diag["spotty_sample"]),
+                "channel_diagnostic_frames": int(diag["n_frames_used"]),
             })
             o.attrs.update(npt_prov)
             if radial is not None:
                 o.create_dataset("radial", data=radial)
             gf = o.create_group("frames")
+            if estimates is not None:
+                gf.create_dataset("robust_estimator", data=estimates,
+                                  dtype=h5py.string_dtype("utf-8"))
             if names is not None:
                 import h5py as _h5
                 gf.create_dataset("filename", data=np.array(names, dtype=object),

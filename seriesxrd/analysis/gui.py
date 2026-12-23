@@ -1260,6 +1260,31 @@ class AnalysisApp:
         except Exception as exc:
             self.log(f"Could not open {folder}: {exc!r}", "WARN")
 
+    def _reference_arguments(self):
+        """Ask once per conflicting entry and pass the choice to this worker only."""
+        from .phases import load_library, select_references, eos_summary
+        workspace = self._phases_workspace()
+        args = ["--workspace", str(workspace)]
+
+        def choose(name, base, local):
+            answer = self.messagebox.askyesnocancel(
+                "Choose reference for " + name,
+                f"Two definitions of {name} are available. Use the bundled one for this run?\n\n"
+                f"Yes  —  Bundled  ·  {base.space_group}  ·  {eos_summary(base.eos)}\n"
+                f"No  —  Workspace  ·  {local.space_group}  ·  {eos_summary(local.eos)}\n\n"
+                "Cancel to inspect the structures on the Phases tab.",
+                default="cancel")
+            if answer is None:
+                raise InterruptedError
+            source = "bundled" if answer else "workspace"
+            args.extend(["--reference", f"{name}={source}"])
+            return source
+
+        search_all = self.config.get("identify_all_phases") or self.config.get("run_ml_rank")
+        names = None if search_all else self.config.get("candidate_phases") or []
+        select_references(load_library(workspace), names, choose=choose)
+        return args
+
     def run_analysis(self):
         if self._run_proc is not None:
             self.messagebox.showinfo("Busy", "An analysis is already running.")
@@ -1309,6 +1334,15 @@ class AnalysisApp:
             "--config", str(self.config_path),
             "--output-json", out_json,
         ]
+        if run_step3:
+            try:
+                cmd.extend(self._reference_arguments())
+            except InterruptedError:
+                return
+            except (OSError, ValueError) as exc:
+                self.messagebox.showerror("Check phase references", str(exc))
+                return
+        self._run_failure_detail = ""
         self.log("Worker command: " + " ".join(cmd))
         self._update_preflight()
         self._clear_completion()
@@ -1346,6 +1380,9 @@ class AnalysisApp:
                 try:
                     for line in proc.stdout:
                         line = line.rstrip()
+                        if line.startswith(("ValueError:", "ImportError:", "OSError:",
+                                            "RuntimeError:", "ModuleNotFoundError:", "FileNotFoundError:")):
+                            self._run_failure_detail = line[:600]
                         parts = line.split()
                         if len(parts) == 3 and parts[0] in ("[ANALYSIS]", "[PEAKS]", "[IDENTIFY]"):
                             try:
@@ -1440,7 +1477,8 @@ class AnalysisApp:
                 text=f"Failed (return code {returncode})", style="Warn.TLabel")
             self.messagebox.showerror(
                 "Analysis failed",
-                f"Worker return code {returncode}\nSee the Run tab log.")
+                (getattr(self, "_run_failure_detail", "") or f"Worker return code {returncode}")
+                + "\nSee the Run tab log.")
             return
         try:
             manifest = read_json(out_json)
@@ -2397,7 +2435,7 @@ class AnalysisApp:
             else:
                 self._phases_pymatgen_label.configure(
                     text=("pymatgen not installed — CIF auto-parsing & pattern simulation "
-                          "disabled (pip install pymatgen). You can still add phases manually."),
+                          "disabled. Install seriesxrd[phases] in the worker environment for Step 3."),
                     style="Warn.TLabel")
         self._refresh_gridmap_values()
 
@@ -2572,6 +2610,16 @@ class AnalysisApp:
             row=4, column=0, columnspan=3, sticky="w", pady=(2, 0))
         row += 1
 
+        ttk.Label(content, text="Physical population").grid(row=row, column=0, sticky="w", **pad)
+        v_population = tk.StringVar(value=existing.population if existing else "")
+        ttk.Entry(content, textvariable=v_population, width=36).grid(
+            row=row, column=1, columnspan=3, sticky="we", **pad)
+        row += 1
+        ttk.Label(content, text="Leave blank for alternative fits to the same material. "
+                  "Name a separate population only when a second physical source is known.",
+                  wraplength=420, justify="left").grid(row=row, column=0, columnspan=4, sticky="w")
+        row += 1
+
         # Source
         ttk.Label(content, text="Source").grid(row=row, column=0, sticky="w", **pad)
         v_source = tk.StringVar(value=existing.source if existing else "")
@@ -2635,11 +2683,21 @@ class AnalysisApp:
                 atoms=(existing.atoms if existing else []),
                 eos=eos,
                 axial_eos=axial_eos,
+                thermal=existing.thermal if existing else {},
+                pressure_assumption=existing.pressure_assumption if existing else "",
+                population=v_population.get().strip(),
                 amorphous=(existing.amorphous if existing else False),
                 cif_path=(existing.cif_path if existing else ""),
                 source=v_source.get().strip(),
                 notes=notes,
             )
+            if not phase.has_structure() and not self.messagebox.askyesno(
+                    "Save as a reference only?",
+                    "This entry has no simulatable structure. Step 3 requires a CIF "
+                    "with atom coordinates or a lattice, space group and atomic sites. "
+                    "Save for reference only? Choose No to return to editing.",
+                    default="no", parent=dlg):
+                return
             try:
                 upsert_user_phase(self._phases_workspace(), phase)
             except Exception as e:
@@ -4119,12 +4177,16 @@ class AnalysisApp:
     # Helpers shared by Tab 9
     # ------------------------------------------------------------------
 
-    def _enabled_phase_objects(self):
-        """Return Phase objects for names in config candidate_phases, resolved from the library."""
-        from .phases import load_library
+    def _enabled_phase_objects(self, path=None):
+        """Prefer the fitted reference when displaying an analysis result."""
+        from .phases import fitted_references, load_library
         ws = self._phases_workspace()
         try:
             library = load_library(ws)
+            if path:
+                import h5py
+                with h5py.File(path, "r") as h5:
+                    library = fitted_references(h5, library)
         except Exception:
             return []
         names = self.config.get("candidate_phases", [])
@@ -4394,7 +4456,7 @@ class AnalysisApp:
         # axis, frames are reordered and track curves would not align)
         if self._pm_tracks.get() and pymatgen_available() and x_axis == "frame":
             any_phase_plotted = False
-            for phase_obj in self._enabled_phase_objects():
+            for phase_obj in self._enabled_phase_objects(path):
                 tr = self._cached_tracks(path, phase_obj)
                 if not tr["ok"]:
                     continue
@@ -4421,7 +4483,7 @@ class AnalysisApp:
 
         # Per-phase intensity on the bottom axis, vs the same x variable.
         if show_layers and ax2 is not None:
-            pl = self._cached_layers(path, self._enabled_phase_objects())
+            pl = self._cached_layers(path, self._enabled_phase_objects(path))
             if pl["ok"]:
                 for layer in pl["layers"]:
                     y = np.asarray(layer["intensity"], dtype=float)
@@ -5303,9 +5365,9 @@ class AnalysisApp:
         kind = str(self.config.get("map_value", "total") or "total")
         if kind.startswith("phase:"):
             name = kind.split(":", 1)[1].strip()
-            match = [p for p in self._enabled_phase_objects() if p.name == name]
+            match = [p for p in self._enabled_phase_objects(path) if p.name == name]
             if not match:
-                _fail(f"Phase {name!r} is not enabled on the Phases tab.")
+                _fail(f"Phase {name!r} is disabled or its fitted reference is unavailable.")
                 return
             pl = self._cached_layers(path, match)
             if not pl["ok"] or not pl["layers"]:

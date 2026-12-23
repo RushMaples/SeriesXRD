@@ -32,6 +32,19 @@ def _run(args) -> int:
         print(f"[ERROR] reduced HDF5 not found: {reduced}", flush=True)
         return 1
     steps = set(args.steps)
+    if "3" in steps:
+        from .phases import load_library, pymatgen_available, select_references
+        if not pymatgen_available():
+            print('[ERROR] Step 3 needs pymatgen. In this environment run '
+                  'python -m pip install "seriesxrd[phases]" or use --steps 12.', flush=True)
+            return 1
+        names = [s.strip() for s in (args.phases or "").split(",") if s.strip()]
+        try:
+            lib = select_references(load_library(args.workspace or Path.cwd()),
+                                    None if args.ml_rank else names, args.reference)
+        except ValueError as exc:
+            print(f"[ERROR] {exc}", flush=True)
+            return 1
     out = args.out
     analysis_path = out  # tracks the current analysis file across steps
 
@@ -84,11 +97,6 @@ def _run(args) -> int:
             num_workers=args.workers)
 
     if "3" in steps:
-        from .phases import load_library, pymatgen_available
-        if not pymatgen_available():
-            print("[ERROR] Step 3a needs pymatgen (pip install pymatgen).", flush=True)
-            return 1
-        lib = load_library(args.workspace or Path.cwd())
         phases = None
 
         # ML candidate ranking (Step 3b proposer): rank the WHOLE library, verify
@@ -266,6 +274,9 @@ def main(argv: "list[str] | None" = None) -> int:
     p.add_argument("--no-seed-axis-predictor", action="store_true",
                    help="Disable local drift prediction for pressure/temp/time peak seeds.")
     # Step 3a
+    p.add_argument("--reference", action="append", default=[], metavar="NAME=SOURCE",
+                   help="Resolve a name conflict for this run, e.g. --reference Ne=bundled "
+                        "or --reference Ne=workspace. Repeat for each conflict.")
     p.add_argument("--phases", default="", help="Comma-separated candidate phase names.")
     p.add_argument("--workspace", default="", help="Workspace holding the user phase library.")
     p.add_argument("--wavelength", type=float, default=None, help="Å (2θ data only).")
