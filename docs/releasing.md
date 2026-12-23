@@ -3,7 +3,8 @@
 Releases are driven by the tag-triggered workflow in
 `.github/workflows/release.yml`: it builds the distributions once, verifies
 the tag matches the package version, install-tests the wheel and sdist,
-publishes to TestPyPI, waits for manual approval, publishes the same
+publishes to TestPyPI, waits if the pypi environment requires approval,
+publishes the same
 artifacts to PyPI through Trusted Publishing (with automatic attestations),
 and creates the GitHub release.
 
@@ -37,42 +38,69 @@ this order:
    host lab/PI; funding acknowledgment present in `CREDITS.md`; bundled
    phase-library data provenance documented in `docs/phase-sources.md`.
 
-## Per-release checklist
+## Push a branch for review
 
-1. Update `CHANGELOG.md` (move Unreleased → the new version with a date).
-2. Set the version in `seriesxrd/core/config.py` (`VERSION`) and the same
-   `version:` in `CITATION.cff`.
-3. Make sure CI is green on `main`, including the floor-versions and
-   GUI-startup jobs.
-4. Sanity-check locally if anything packaging-related changed:
+A branch push does not run the release workflow. Check `git remote -v` first.
+The commands below use `github` for the remote pointing to
+`https://github.com/RushMaples/SeriesXRD.git`. Substitute the correct name
+if your checkout uses another one. Never push to a local bundle.
 
-   ```bash
-   python -m build && python -m twine check dist/*
+```powershell
+git status -sb
+git log -1 --oneline
+git push --set-upstream github resubmission/software
+```
+
+[Open the comparison](https://github.com/RushMaples/SeriesXRD/compare/main...resubmission/software?expand=1)
+and create a pull request against `main`. Check the files and CI results.
+No DOI change is needed for review.
+
+## Publish an approved release
+
+1. Choose an unused version. Review [existing tags](https://github.com/RushMaples/SeriesXRD/tags)
+   and [PyPI history](https://pypi.org/project/seriesxrd/#history).
+   Check the Zenodo profile menu under **GitHub** for the enabled
+   `RushMaples/SeriesXRD` repository. In GitHub under **Settings > Environments
+   > pypi**, check who can approve production. Without a required reviewer,
+   production publishing can proceed automatically.
+2. In a release pull request, set `VERSION` in `seriesxrd/core/config.py`.
+   Match `version`, `date-released` and the PyPI URL in `repository-artifact`
+   in `CITATION.cff`. Remove the previous release's `doi` field. Move the
+   Unreleased notes in `CHANGELOG.md` under the version and date.
+   Check the distribution in a clean checkout with `python -m build` and
+   `python -m twine check dist/*`. Merge and check CI on the merged commit.
+3. Only when ready to publish, tag that exact commit. Run these PowerShell
+   commands one at a time. Stop on any error or unexpected version.
+
+   ```powershell
+   git fetch github main --tags
+   $release = git rev-parse FETCH_HEAD
+   git show --no-patch --oneline $release
+   git show "${release}:seriesxrd/core/config.py" | Select-String '^VERSION'
+   $version = Read-Host "Approved version without v"
+   git tag -a "v$version" $release -m "SeriesXRD v$version"
+   git push github "refs/tags/v$version"
    ```
 
-5. Tag the reviewed commit and push the tag:
+4. Follow [Release in Actions](https://github.com/RushMaples/SeriesXRD/actions/workflows/release.yml).
+   After TestPyPI, check the exact build in a fresh environment with its
+   dependencies installed. Approve the production deployment if prompted.
 
-   ```bash
-   git tag v0.2.0
-   git push origin v0.2.0
-   ```
-
-6. The workflow publishes to **TestPyPI** automatically. Verify the release
-   candidate installs from there before approving production:
-
-   ```bash
-   python -m pip install --index-url https://test.pypi.org/simple/ \
-       --extra-index-url https://pypi.org/simple/ seriesxrd
+   ```powershell
+   python -m pip install --no-deps --index-url https://test.pypi.org/simple/ "seriesxrd==$version"
    seriesxrd --help
+   seriesxrd-audit --help
    ```
 
-7. Approve the `pypi` environment deployment in the workflow run. The same
-   artifacts go to PyPI and the GitHub release is created with generated
-   notes.
-8. After Zenodo mints the DOI for the release, add `doi` and
-   `date-released` to `CITATION.cff` (this can ride in the next commit —
-   Zenodo versions each release separately, and the concept DOI stays
-   stable).
+5. The workflow publishes to PyPI and creates the GitHub release. Let
+   [Zenodo process the release](https://help.zenodo.org/docs/vcs/archive-software/vcs-upload/).
+   Open the record for this tag, check the version and archived files,
+   then copy its version DOI. If there is no record, inspect the integration
+   errors before trying anything else.
+6. In a follow-up pull request add `doi: "10.5281/zenodo.<record-number>"` to
+   `CITATION.cff` using the actual DOI. Leave the project badge alone.
+   This metadata update needs no new release. Cite the version used to
+   generate each published result and retain the run settings and input hashes.
 
 ## Yanking / fixing a bad release
 

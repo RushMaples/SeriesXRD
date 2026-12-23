@@ -272,16 +272,11 @@ python -m pytest
 
 ## Citation
 
-If SeriesXRD contributes to published research, please cite the exact version
-used:
-
-> Maples, R. (2026). *SeriesXRD* (Version 0.3.0) [Computer software].
-> Zenodo. https://doi.org/10.5281/zenodo.21511143
-
-Machine-readable citation metadata is provided in
-[`CITATION.cff`](CITATION.cff). GitHub can use this file to generate a
-formatted software citation. The DOI badge at the top of this page links to
-the permanent record for all SeriesXRD versions.
+Cite the exact release used for the analysis. Match its tag in
+[GitHub Releases](https://github.com/RushMaples/SeriesXRD/releases) to the
+version on Zenodo and use that version's DOI. The badge above links to the
+project. [CITATION.cff](CITATION.cff) describes the release named in its
+`version` field. For an unreleased build, also record the Git commit.
 
 Project roles and acknowledgments are listed in [`CREDITS.md`](CREDITS.md).
 
